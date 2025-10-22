@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gestor de Tareas Neón</title>
+    <!-- Carga de Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Configuración de Tailwind para una paleta Cyberpunk/Vaporwave -->
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        /* Estilo oscuro de fondo para un efecto neón/vibrante */
+        .neon-bg {
+            background: linear-gradient(135deg, #1f013d 0%, #0c0022 50%, #1f013d 100%);
+        }
+        .neon-text {
+            color: #0ff; /* Cian brillante */
+            text-shadow: 0 0 7px #0ff9, 0 0 10px #0ff9;
+        }
+        .task-done-text {
+            text-decoration: line-through;
+            color: #4a5568; /* Gris oscuro para tareas completadas */
+        }
+        .progress-bar-container {
+            height: 12px;
+            background-color: #3f0f7f; /* Púrpura oscuro */
+            border-radius: 9999px;
+            overflow: hidden;
+        }
+        .progress-bar {
+            height: 100%;
+            transition: width 0.5s ease-in-out, background-color 0.5s ease-in-out;
+        }
+        @keyframes shake {
+            0%, 100% { transform: translateX(0); }
+            20%, 60% { transform: translateX(-5px); }
+            40%, 80% { transform: translateX(5px); }
+        }
+        .animate-shake {
+            animation: shake 0.5s ease-in-out;
+        }
+        .border-3 {
+            border-width: 3px;
+        }
+    </style>
+    <!-- Importaciones de Firebase -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, collection, query, onSnapshot, addDoc, updateDoc, deleteDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = null;
+        let taskCollectionRef;
+        let isAuthReady = false;
+
+        // Initialize Firebase and set up authentication
+        const setupFirebase = async () => {
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Authenticate user
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+
+                onAuthStateChanged(auth, (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('user-id').textContent = `ID de Usuario: ${userId.substring(0, 10)}...`;
+                        taskCollectionRef = collection(db, `artifacts/${appId}/users/${userId}/mis_tareas_neon`);
+                        isAuthReady = true;
+                        console.log("Firebase y autenticación listos. ID de usuario:", userId);
+                        // Start listening to tasks once auth is ready
+                        listenForTasks();
+                    } else {
+                        console.log("Usuario no autenticado.");
+                    }
+                });
+
+            } catch (error) {
+                console.error("Error al configurar Firebase:", error);
+            }
+        };
+
+        // Function to listen for real-time task updates
+        const listenForTasks = () => {
+            if (!isAuthReady || !taskCollectionRef) return;
+
+            const q = query(taskCollectionRef);
+
+            onSnapshot(q, (snapshot) => {
+                const tasks = snapshot.docs.map(doc => ({
+                    id: doc.id,
+                    ...doc.data()
+                })).sort((a, b) => b.timestamp - a.timestamp); // Sort by timestamp descending
+
+                renderTasks(tasks);
+                updateSummary(tasks);
+            }, (error) => {
+                console.error("Error al escuchar tareas:", error);
+            });
+        };
+
+        // DOM Elements
+        const taskList = document.getElementById('task-list');
+        const taskInput = document.getElementById('task-input');
+        const taskDescriptionInput = document.getElementById('task-description-input');
+        const addButton = document.getElementById('add-task-btn');
+        const completedCountSpan = document.getElementById('completed-count');
+        const pendingCountSpan = document.getElementById('pending-count');
+        const reminderMessage = document.getElementById('reminder-message');
+        const progressBar = document.getElementById('progress-bar');
+
+        // --- Core Application Functions (Task Operations) ---
+
+        /**
+         * Simula el envío de un recordatorio abriendo el cliente de correo.
+         * @param {string} title - Título de la tarea.
+         * @param {string} description - Descripción de la tarea.
+         */
+        const sendReminder = (title, description) => {
+            // Reemplazar saltos de línea y formatear para el cuerpo del correo (URI encoding)
+            const subject = encodeURIComponent(`🚨 RECORDATORIO: Tarea Pendiente - ${title}`);
+            const body = encodeURIComponent(`¡Hola! Tu tarea "${title}" aún está pendiente en el Gestor Neón.\n\nDetalles:\n${description || 'No se proporcionaron detalles.'}\n\n¡Es hora de completar la misión!`);
+            
+            // Abrir el cliente de correo predeterminado
+            const mailtoLink = `mailto:?subject=${subject}&body=${body}`;
+            window.location.href = mailtoLink;
+        };
+
+
+        /**
+         * Renders the list of tasks to the DOM.
+         * @param {Array<Object>} tasks - The list of task objects from Firestore.
+         */
+        const renderTasks = (tasks) => {
+            taskList.innerHTML = ''; // Clear current list
+            if (tasks.length === 0) {
+                taskList.innerHTML = `
+                    <li class="p-4 text-center text-gray-400 italic bg-gray-800 rounded-lg shadow-inner">
+                        ¡No hay misiones activas! Agrega tu primera tarea para empezar.
+                    </li>
+                `;
+                return;
+            }
+
+            tasks.forEach(task => {
+                const listItem = document.createElement('li');
+                
+                // Estilo neón de 'tarjeta de nota' con borde de color
+                listItem.className = `flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 mb-3 rounded-xl shadow-2xl transition duration-300 ease-in-out cursor-pointer border-l-4
+                    ${task.completed 
+                        ? 'bg-gray-800 border-green-500 opacity-60' 
+                        : 'bg-gray-900 border-pink-500 transform hover:scale-[1.01] hover:shadow-[0_0_20px_rgba(236,72,153,0.7)]'}`; // Sombra neón pink
+                
+                // Contenedor principal de contenido (checkbox, texto y descripción)
+                const taskContent = document.createElement('div');
+                taskContent.className = 'flex items-start flex-grow pr-4 w-full sm:w-auto';
+                
+                // 1. Checkbox Element - Toggle status
+                const checkbox = document.createElement('div');
+                checkbox.className = `w-7 h-7 rounded-full border-3 flex items-center justify-center transition duration-200 ease-in-out flex-shrink-0 mr-4 mt-1
+                    ${task.completed 
+                        ? 'bg-green-500 border-green-500' 
+                        : 'bg-gray-900 border-cyan-400 hover:bg-cyan-900'}`;
+                
+                checkbox.innerHTML = task.completed 
+                    ? `<svg class="w-5 h-5 text-gray-900" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"></path></svg>`
+                    : '';
+                
+                checkbox.onclick = (e) => {
+                    e.stopPropagation();
+                    toggleTaskCompletion(task.id, task.completed);
+                };
+                
+                // 2. Text and Description Wrapper
+                const textWrapper = document.createElement('div');
+                
+                // 2a. Task Title
+                const taskText = document.createElement('span');
+                taskText.textContent = task.text;
+                taskText.className = `block text-xl font-bold leading-tight ${task.completed ? 'task-done-text' : 'text-cyan-400'}`;
+                
+                // 2b. Task Description (creativo y con color diferente)
+                if (task.description && task.description.trim().length > 0) {
+                    const taskDescription = document.createElement('p');
+                    taskDescription.textContent = task.description;
+                    taskDescription.className = `text-sm mt-1 leading-snug ${task.completed ? 'text-gray-600' : 'text-purple-300 italic'}`;
+                    textWrapper.appendChild(taskDescription);
+                }
+
+                textWrapper.prepend(taskText); // Title always on top
+
+                // Hacemos el clic en el elemento completo de la lista para mayor usabilidad
+                listItem.onclick = () => toggleTaskCompletion(task.id, task.completed);
+
+
+                // 3. Action Buttons Wrapper
+                const actionWrapper = document.createElement('div');
+                actionWrapper.className = 'flex items-center space-x-2 mt-3 sm:mt-0';
+
+                // 3a. Reminder Button (Solo para tareas pendientes)
+                if (!task.completed) {
+                    const remindButton = document.createElement('button');
+                    remindButton.className = 'bg-pink-600 hover:bg-pink-700 text-white font-semibold py-2 px-3 rounded-lg transition duration-200 shadow-md shadow-pink-500/50 flex items-center text-sm';
+                    remindButton.innerHTML = `
+                        <svg class="w-4 h-4 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"></path></svg>
+                        Recordar Ahora
+                    `;
+                    remindButton.onclick = (e) => {
+                        e.stopPropagation();
+                        sendReminder(task.text, task.description);
+                    };
+                    actionWrapper.appendChild(remindButton);
+                }
+
+                // 3b. Delete Button
+                const deleteButton = document.createElement('button');
+                deleteButton.className = 'text-red-500 hover:text-red-700 transition-colors p-2 rounded-full hover:bg-gray-700 focus:outline-none flex-shrink-0';
+                deleteButton.innerHTML = `
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                    </svg>
+                `;
+                deleteButton.onclick = (e) => {
+                    e.stopPropagation();
+                    deleteTask(task.id);
+                };
+                actionWrapper.appendChild(deleteButton);
+
+
+                // Ensamblaje del listItem
+                taskContent.appendChild(checkbox);
+                taskContent.appendChild(textWrapper);
+                listItem.appendChild(taskContent);
+                listItem.appendChild(actionWrapper);
+                taskList.appendChild(listItem);
+            });
+        };
+
+        /**
+         * Updates the completion summary and dynamic message.
+         * @param {Array<Object>} tasks - The list of task objects.
+         */
+        const updateSummary = (tasks) => {
+            const total = tasks.length;
+            const completed = tasks.filter(t => t.completed).length;
+            const pending = total - completed;
+
+            completedCountSpan.textContent = completed;
+            pendingCountSpan.textContent = pending;
+
+            let percentage = total > 0 ? (completed / total) * 100 : 0;
+            progressBar.style.width = `${percentage}%`;
+
+            if (percentage === 100 && total > 0) {
+                reminderMessage.className = 'text-center text-2xl font-black text-green-400 mt-4 animate-pulse';
+                reminderMessage.textContent = '¡Sistema 100% operativo! ¡Misión completada! 🚀';
+                progressBar.className = 'progress-bar bg-green-500 shadow-lg shadow-green-500/50';
+            } else if (pending > 0) {
+                if (pending === total) {
+                    reminderMessage.className = 'text-center text-xl font-extrabold text-cyan-400 mt-4 transition-colors duration-500';
+                    reminderMessage.textContent = '¡Pantalla limpia! Ingresa tu próxima misión.';
+                    progressBar.className = 'progress-bar bg-cyan-500 shadow-lg shadow-cyan-500/50';
+                } else {
+                    reminderMessage.className = 'text-center text-xl font-extrabold text-pink-500 mt-4 transition-colors duration-500';
+                    reminderMessage.textContent = `¡Foco! Quedan ${pending} misiones críticas por resolver. ⏳`;
+                    progressBar.className = 'progress-bar bg-pink-500 shadow-lg shadow-pink-500/50';
+                }
+            } else {
+                reminderMessage.className = 'text-center text-xl font-semibold text-gray-400 mt-4 transition-colors duration-500';
+                reminderMessage.textContent = 'Inicia tu primera misión en la red.';
+                progressBar.className = 'progress-bar bg-purple-600 shadow-lg shadow-purple-600/50';
+            }
+        };
+
+        // --- Firebase Interaction Functions ---
+
+        const addTask = async (text, description) => {
+            if (!isAuthReady) {
+                console.error("Firebase no está listo aún.");
+                return;
+            }
+            try {
+                await addDoc(taskCollectionRef, {
+                    text: text.trim(),
+                    description: description.trim(), 
+                    completed: false,
+                    timestamp: Date.now()
+                });
+                taskInput.value = ''; 
+                taskDescriptionInput.value = ''; 
+            } catch (e) {
+                console.error("Error al añadir documento: ", e);
+            }
+        };
+
+        const toggleTaskCompletion = async (id, currentStatus) => {
+            if (!isAuthReady) return;
+            try {
+                const taskDocRef = doc(db, taskCollectionRef.path, id);
+                await updateDoc(taskDocRef, {
+                    completed: !currentStatus
+                });
+            } catch (e) {
+                console.error("Error al actualizar documento: ", e);
+            }
+        };
+
+        const deleteTask = async (id) => {
+            if (!isAuthReady) return;
+            try {
+                const taskDocRef = doc(db, taskCollectionRef.path, id);
+                await deleteDoc(taskDocRef);
+            } catch (e) {
+                console.error("Error al eliminar documento: ", e);
+            }
+        };
+
+
+        // --- Event Listeners and Initialization ---
+
+        window.onload = () => {
+            setupFirebase();
+            
+            // Add Task listener
+            addButton.addEventListener('click', () => {
+                const text = taskInput.value.trim();
+                const description = taskDescriptionInput.value.trim();
+
+                if (text) {
+                    addTask(text, description);
+                } else {
+                    // Visual feedback for empty TITLE input
+                    taskInput.classList.add('border-red-500', 'placeholder-red-400', 'animate-shake');
+                    setTimeout(() => {
+                        taskInput.classList.remove('border-red-500', 'placeholder-red-400', 'animate-shake');
+                    }, 500);
+                }
+            });
+
+            // Allow adding task with 'Enter' key
+            taskInput.addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') {
+                    addButton.click();
+                }
+            });
+        };
+    </script>
+</head>
+
+<body class="min-h-screen p-4 sm:p-8 flex items-center justify-center neon-bg">
+
+    <!-- Contenedor principal con estilo futurista oscuro -->
+    <div class="w-full max-w-3xl bg-gray-900/90 p-6 sm:p-10 rounded-3xl shadow-[0_0_50px_rgba(0,255,255,0.2)] ring-4 ring-cyan-400/50">
+
+        <!-- Header y Título Neón -->
+        <header class="text-center mb-8">
+            <h1 class="text-6xl font-black tracking-widest neon-text drop-shadow-2xl">Misión Neón 💾</h1>
+            <p class="text-lg text-pink-500 font-semibold mt-2">Gestiona tu lista de comandos y objetivos.</p>
+            <p id="user-id" class="text-xs text-gray-500 mt-2"></p>
+        </header>
+
+        <!-- Inputs Neón para Nueva Tarea -->
+        <div class="space-y-3">
+            <!-- Input Título y Botón -->
+            <div class="flex space-x-2">
+                <input type="text" id="task-input" placeholder="Título de la misión (ej: 'Hackear la Matriz')"
+                    class="flex-grow p-4 border-2 border-cyan-500 rounded-xl bg-gray-800 text-cyan-200 placeholder-gray-500 focus:outline-none focus:ring-4 focus:ring-cyan-300 transition duration-300 shadow-inner"
+                    maxlength="100">
+                <!-- Botón de Acción con efecto de pulsación -->
+                <button id="add-task-btn"
+                        class="bg-gradient-to-r from-pink-500 to-fuchsia-600 hover:from-pink-600 hover:to-fuchsia-700 text-white font-black py-3 px-5 rounded-xl transition duration-300 ease-in-out transform hover:scale-105 shadow-xl shadow-pink-500/50">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M12 6v6m0 0v6m0-6h6m-6 0H6"></path></svg>
+                </button>
+            </div>
+            
+            <!-- Área de Texto para la Descripción Detallada -->
+            <div>
+                <textarea id="task-description-input" placeholder="Parámetros y objetivo detallado (Opcional, máx 300 caracteres)"
+                    class="w-full p-3 border-2 border-purple-500 rounded-xl bg-gray-800 text-purple-300 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-purple-400 transition duration-300 shadow-inner h-20 resize-none"
+                    maxlength="300"></textarea>
+            </div>
+        </div>
+        <!-- Fin de Inputs -->
+
+        <!-- Resumen de Productividad (Panorama Neón) -->
+        <div class="bg-gray-800/70 p-6 rounded-2xl mt-8 mb-6 shadow-2xl ring-2 ring-purple-500/50 transform hover:scale-[1.01] transition duration-300">
+            <h2 class="text-3xl font-extrabold text-center text-fuchsia-400 mb-4 tracking-wider uppercase">Panel de Productividad 💻</h2>
+            <div class="flex justify-around items-center mb-4">
+                <div class="text-center p-3 rounded-xl">
+                    <p class="text-lg font-bold text-green-400">🏆 Logros</p>
+                    <span id="completed-count" class="text-5xl font-black text-green-400 drop-shadow-[0_0_10px_rgba(74,222,128,0.7)]">0</span>
+                </div>
+                <div class="text-center p-3 rounded-xl">
+                    <p class="text-lg font-bold text-orange-400">⏳ En Foco</p>
+                    <span id="pending-count" class="text-5xl font-black text-orange-400 drop-shadow-[0_0_10px_rgba(251,191,36,0.7)]">0</span>
+                </div>
+            </div>
+            
+            <!-- Barra de Progreso Neón -->
+            <div class="progress-bar-container mt-4">
+                <div id="progress-bar" class="progress-bar bg-cyan-500" style="width: 0%;"></div>
+            </div>
+        </div>
+
+        <!-- Mensaje Dinámico de Recordatorio/Motivación -->
+        <p id="reminder-message" class="text-center text-xl font-semibold text-gray-400 mt-4 transition-colors duration-500">
+            Inicia tu primera misión en la red.
+        </p>
+
+        <!-- Lista Principal de Tareas -->
+        <ul id="task-list" class="mt-8 space-y-3">
+            <!-- Las tareas se inyectarán aquí por JavaScript -->
+        </ul>
+        
+        <!-- Mensaje de Aviso del Recordatorio por Correo -->
+        <footer class="mt-8 pt-4 border-t border-gray-700 text-center">
+            <p class="text-sm text-gray-500">
+                ⚠️ **Aviso de Recordatorio:** Por seguridad, el sistema no puede enviar correos automáticamente.
+                El botón **'Recordar Ahora'** generará un correo preescrito que tú deberás enviar manualmente.
+            </p>
+        </footer>
+
+    </div>
+
+</body>
+</html>
